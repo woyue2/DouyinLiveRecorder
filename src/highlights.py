@@ -54,6 +54,8 @@ class HighlightConfig:
     max_parts: int = 6
     max_clips_per_part: int = 2
     delete_originals: bool = True
+    merge_clips: bool = True       # 把多個片段合成單檔再投，避開多檔案連續上傳
+    merge_threshold: int = 4       # 超過幾個片段才合併
     model: str = ""               # 空字串＝沿用投稿的 LLM 模型
     api_key: str = ""             # 空字串＝沿用投稿的 LLM Key
     api_base: str = ""            # 空字串＝沿用投稿的 LLM 端點
@@ -103,6 +105,8 @@ def load_config(cp) -> HighlightConfig:
         max_parts=max(1, _as_int(_get(cp, "最多保留段数", 6), 6)),
         max_clips_per_part=max(1, _as_int(_get(cp, "每段最多片段数", 2), 2)),
         delete_originals=_as_bool(_get(cp, "播出后删除原片", "是"), True),
+        merge_clips=_as_bool(_get(cp, "合并成单档", "是"), True),
+        merge_threshold=max(2, _as_int(_get(cp, "合并阈值", 4), 4)),
         model=str(_get(cp, "模型", "")).strip(),
         api_key=str(_get(cp, "api_key", "")).strip(),
         api_base=str(_get(cp, "api_base", "")).strip(),
@@ -498,3 +502,64 @@ def delete_originals(paths: list) -> int:
             except OSError as e:
                 logger.warning(f"刪除檔案失敗 {candidate}: {e}")
     return removed
+
+
+def merge_clips(clips: list, out_path: str) -> bool:
+    """把多個片段用 concat demuxer 無損合併成單一檔案。
+
+    為什麼要合併：B 站對「一次提交很多檔案」會回 601 上傳過快（實測 12 個分P
+    連續上傳必掛），合併成單檔就只是一次上傳。片段都是從同一條流 -c copy
+    切出來的，編解碼參數一致，直接 copy 合併即可，不重新編碼。
+    """
+    clips = [c for c in clips or [] if os.path.exists(c)]
+    if len(clips) < 2:
+        return False
+    list_path = out_path + ".txt"
+    try:
+        with open(list_path, "w", encoding="utf-8") as f:
+            for c in clips:
+                # concat demuxer 用單引號包路徑；路徑內的單引號要寫成 '\''
+                safe = str(c).replace("'", "'" + chr(92) + "''")
+                f.write("file '" + safe + "'" + chr(10))
+        cmd = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
+               "-i", list_path, "-c", "copy", out_path]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        if res.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+            logger.warning(f"片段合併失敗: {res.stderr[:200]}")
+            return False
+        return True
+    except (subprocess.SubprocessError, OSError) as e:
+        logger.warning(f"片段合併異常: {e}")
+        return False
+    finally:
+        try:
+            if os.path.exists(list_path):
+                os.remove(list_path)
+        except OSError:
+            pass
+
+
+def merge_session_clips(session_dir: str, clips: list) -> Optional[str]:
+    """把一場的片段合併成 highlights/merged.mp4，成功後刪掉個別片段。
+
+    重投時若 merged.mp4 已存在就直接重用，不重複合併。
+    回傳合併後路徑，失敗回 None（呼叫方沿用原本的多檔清單）。
+    """
+    out_dir = Path(session_dir) / _HIGHLIGHT_DIR
+    out = out_dir / "merged.mp4"
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if out.exists() and out.stat().st_size > 0:
+            return str(out)
+        if not merge_clips(clips, str(out)):
+            return None
+        for c in clips:
+            try:
+                os.remove(c)
+            except OSError:
+                pass
+        logger.info(f"精彩片段：{len(clips)} 個片段已合併成單檔 {out.name}")
+        return str(out)
+    except OSError as e:
+        logger.warning(f"合併片段失敗: {e}")
+        return None

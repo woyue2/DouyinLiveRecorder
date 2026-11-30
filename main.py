@@ -1551,6 +1551,18 @@ def run_bili_session_job(job: dict) -> None:
         except Exception as e:
             logger.warning(f"精彩片段筛选异常，按全量上传继续: {type(e).__name__}: {e}")
 
+    # 片段太多時合併成單檔：B 站對「一次提交 10+ 個檔案」會回 601 上傳過快，
+    # 12 個分P連續上傳實測必掛；合併後就只是一次上傳。
+    if (highlight_applied and highlight_cfg.merge_clips
+            and len(valid_ts_paths) > highlight_cfg.merge_threshold):
+        merged = highlights.merge_session_clips(session_dir, valid_ts_paths)
+        if merged:
+            base = highlight_meta or {}
+            valid_ts_paths = [merged]
+            highlight_meta = highlights.build_meta(
+                {"title": base.get("title", ""), "desc": base.get("desc", "")},
+                [base.get("title") or "精彩合集"], record_name)
+
     clean_name, streamer_type = _resolve_streamer_type(record_name)
     # 收播生成时间轴时已算过 meta，优先重用，不再重打大模型；
     # 精彩片段筛选给的是剪辑后的分P，必须优先于收播时那份（那次还没剪）。
