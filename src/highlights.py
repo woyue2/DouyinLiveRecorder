@@ -433,6 +433,10 @@ def maybe_apply(session_dir: str, video_paths: list, record_name: str,
             for n, clip in enumerate(ranges_by_part.get(part["index"], []), start=1):
                 out = out_dir / f"{part['stem']}_h{n:02d}.mp4"
                 if cut_clip(part["path"], clip["start"], clip["end"], str(out)):
+                    try:
+                        Path(str(out) + ".bili_uploading").touch()
+                    except OSError:
+                        pass
                     made.append((str(out), clip.get("title") or f"片段{n}"))
             if not made:  # 沒挑出區間或全切失敗 → 整段保留
                 made = [(part["path"], part.get("title") or "")]
@@ -553,6 +557,12 @@ def merge_session_clips(session_dir: str, clips: list) -> Optional[str]:
             return str(out)
         if not merge_clips(clips, str(out)):
             return None
+        # 立刻建立 B 站佔位：否則百度雲 cron 十分鐘內就會把 merged.mp4 搬走刪掉，
+        # 隊列指向的檔案就消失了（2026-12-03 實際發生，4 場有痕的合併檔被搬走）。
+        try:
+            Path(str(out) + ".bili_uploading").touch()
+        except OSError as e:
+            logger.warning(f"建立合併檔佔位失敗: {e}")
         for c in clips:
             try:
                 os.remove(c)
