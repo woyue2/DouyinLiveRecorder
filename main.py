@@ -1865,6 +1865,81 @@ def _try_upload_live_batch() -> None:
         bili_submit_gate.release()
 
 
+def schedule_session_highlight(session_dir: str, record_name: str, record_url: str,
+                               valid_ts_paths: list) -> None:
+    """收播後在背景先做精彩片段篩選與合併，讓隊列裡只剩小檔。
+
+    為什麼提前做：隊列裡躺著整場 1.5GB，磁碟一直被佔；投稿時才篩選還要佔用
+    投稿閘門 1~3 分鐘。提前到收播後，隊列裡的檔案先變成幾十 MB 的合併檔。
+
+    要等轉寫跑完才有摘要與時間軸可用（最多等 20 分鐘），等不到就照常全量入隊。
+    """
+    def _worker():
+        try:
+            cfg = highlights.load_config(config)
+            deadline = time.time() + 1200
+            while time.time() < deadline and list(Path(session_dir).glob("*.transcribing")):
+                time.sleep(10)
+            # 场次结束时才 flush 的最后一段走不到录制循环的转码提交点，这里补上
+            if should_live_transcode(record_name):
+                submit_live_transcode(valid_ts_paths, record_name, record_url)
+            _wait_transcode_drain(session_dir)
+
+            paths = [p for p in valid_ts_paths if os.path.exists(p)]
+            if not paths:
+                paths = [str(f) for f in list_session_videos(session_dir)]
+            if not paths:
+                logger.info(f"收播篩選：檔案已不存在，跳過 ({session_dir})")
+                return
+
+            picked = None
+            if cfg.allows(record_name):
+                picked = highlights.maybe_apply(
+                    session_dir, paths, record_name, cfg,
+                    api_key=bili_llm_api_key or None,
+                    api_base=bili_llm_api_base or None,
+                    model=bili_llm_model or "deepseek-chat",
+                )
+
+            job = {
+                "kind": "session",
+                "session_dir": session_dir,
+                "ts_paths": paths,
+                "record_name": record_name,
+                "record_url": record_url,
+            }
+            if picked:
+                clips = picked["ts_paths"]
+                meta = picked["meta"]
+                if len(clips) > cfg.merge_threshold:
+                    merged = highlights.merge_session_clips(session_dir, clips)
+                    if merged:
+                        meta = highlights.build_meta(
+                            {"title": meta.get("title", ""), "desc": meta.get("desc", "")},
+                            [meta.get("title") or "精彩合集"], record_name)
+                        clips = [merged]
+                job.update({"ts_paths": clips, "highlighted": True,
+                            "highlight_meta": meta, "highlight_originals": []})
+                if cfg.delete_originals:
+                    dropped = highlights.delete_originals(picked.get("originals") or [])
+                    logger.info(f"收播篩選：已刪 {dropped} 個原片 ({record_name})")
+            enqueue_bili_job(job)
+            logger.info(
+                f"收播篩選完成：{len(job['ts_paths'])} 檔已入隊 ({record_name})")
+        except Exception as e:
+            logger.warning(f"收播篩選異常，按全量入隊: {type(e).__name__}: {e}")
+            try:
+                enqueue_bili_job({
+                    "kind": "session", "session_dir": session_dir,
+                    "ts_paths": [p for p in valid_ts_paths if os.path.exists(p)],
+                    "record_name": record_name, "record_url": record_url,
+                })
+            except Exception as e2:
+                logger.error(f"收播篩選失敗後仍無法入隊: {e2}")
+
+    threading.Thread(target=_worker, name="hl-prepare", daemon=True).start()
+
+
 def process_session_multi_p_upload(save_file_path: str, record_name: str, record_url: str) -> None:
     """录制结束：收集整场 TS，满足间隔限制则立即投稿，否则入队由后台线程稍后提交。"""
     session_dir = str(Path(save_file_path).parent)
@@ -1934,6 +2009,16 @@ def process_session_multi_p_upload(save_file_path: str, record_name: str, record
         _seg_fallback = 0
     schedule_session_timeline(session_dir, record_name, clean_name,
                               list(valid_ts_paths), _seg_fallback)
+
+    # 精選名單內的主播：先在背景篩選＋合併＋刪原片，再入隊。
+    # 這樣隊列裡不會躺著整場 1.5GB，投稿時也不必再花 1~3 分鐘篩選。
+    try:
+        _hl_cfg = highlights.load_config(config)
+    except Exception:
+        _hl_cfg = highlights.HighlightConfig()
+    if _hl_cfg.allows(record_name):
+        schedule_session_highlight(session_dir, record_name, record_url, valid_ts_paths)
+        return
 
     job = {
         "kind": "session",

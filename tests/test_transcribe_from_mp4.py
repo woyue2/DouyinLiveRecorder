@@ -52,5 +52,6 @@ def test_transcode_worker_is_given_record_info():
     assert ("transcode_executor.submit(_transcode_worker, f, record_name, record_url, "
             "want_transcribe)") in MAIN_SRC
     assert "want_transcribe = bool(record_url and record_url in transcribe_urls)" in MAIN_SRC
-    assert MAIN_SRC.count("submit_live_transcode(valid_ts_paths, record_name, record_url)") == 1
+    # 收播時：背景篩選 worker 一處、一般入隊路徑一處
+    assert MAIN_SRC.count("submit_live_transcode(valid_ts_paths, record_name, record_url)") == 2
     assert MAIN_SRC.count("submit_live_transcode(completed_segments, record_name, record_url)") == 1
