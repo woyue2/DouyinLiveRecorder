@@ -531,6 +531,28 @@ def merge_clips(clips: list, out_path: str) -> bool:
         if res.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
             logger.warning(f"片段合併失敗: {res.stderr[:200]}")
             return False
+        # 無損合併偶爾會保留某個片段的絕對時間戳，產生「跳變」（B 站會直接退稿：
+        # 该视频内部存在时间戳跳变）。用總時長對照判斷，不對就重編一次把時間軸壓平。
+        expected = sum(_duration_seconds(c) for c in clips)
+        actual = _duration_seconds(out_path)
+        if expected and abs(actual - expected) > 3:
+            logger.warning(
+                f"片段合併後時長不符（{actual:.0f}s vs {expected:.0f}s），重編修復時間軸")
+            fix = out_path + ".fix.mp4"
+            cmd2 = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
+                    "-i", list_path, "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "23", "-threads", "1", "-c:a", "aac", "-b:a", "128k",
+                    "-movflags", "+faststart", fix]
+            res2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=3600)
+            if res2.returncode != 0 or not os.path.exists(fix) or os.path.getsize(fix) == 0:
+                logger.warning(f"重編修復失敗，保留原合併檔: {res2.stderr[:200]}")
+                try:
+                    os.remove(fix)
+                except OSError:
+                    pass
+            else:
+                os.replace(fix, out_path)
+                logger.info(f"已重編修復合併檔: {os.path.basename(out_path)}")
         return True
     except (subprocess.SubprocessError, OSError) as e:
         logger.warning(f"片段合併異常: {e}")
@@ -573,3 +595,15 @@ def merge_session_clips(session_dir: str, clips: list) -> Optional[str]:
     except OSError as e:
         logger.warning(f"合併片段失敗: {e}")
         return None
+
+
+def _duration_seconds(path: str) -> float:
+    """用 ffprobe 取時長；失敗回 0。合併後用它檢查時間軸有沒有跳變。"""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", path],
+            capture_output=True, text=True, timeout=30)
+        return float(out.stdout.strip() or 0)
+    except (subprocess.SubprocessError, ValueError, OSError):
+        return 0.0
