@@ -233,14 +233,17 @@ def test_highlight_streamers_filter_before_enqueue():
     """精選名單的主播在收播後就篩選＋合併，入隊的是小檔而不是整場。"""
     i = MAIN_SRC.index("def process_session_multi_p_upload")
     body = MAIN_SRC[i:MAIN_SRC.index("def transcribe_and_notify")]
-    i_route = body.index("if _hl_cfg.allows(record_name):")
+    i_route = body.index("if _hl_cfg.allows(record_name) or _ct_cfg.allows(record_name):")
     i_enqueue = body.index("enqueue_bili_job(job)")
     assert i_route < i_enqueue, "應在入隊前分流到背景篩選"
-    assert "schedule_session_highlight(" in body[i_route:i_route + 200]
+    assert "schedule_session_prepare(" in body[i_route:i_route + 200]
 
-    j = MAIN_SRC.index("def schedule_session_highlight")
+    j = MAIN_SRC.index("def schedule_session_prepare")
     w = MAIN_SRC[j:MAIN_SRC.index("def process_session_multi_p_upload")]
     assert "maybe_apply(" in w
     assert "merge_session_clips(" in w
     assert "delete_originals(" in w, "篩完要刪原片，否則磁碟沒省到"
     assert "enqueue_bili_job(job)" in w
+    # 帶貨判定也要在收播後就做，不要等到投稿那一刻
+    assert "content_filter.judge(" in w
+    assert w.index("content_filter.judge(") < w.index("highlights.maybe_apply(")

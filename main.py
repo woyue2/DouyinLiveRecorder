@@ -1865,7 +1865,7 @@ def _try_upload_live_batch() -> None:
         bili_submit_gate.release()
 
 
-def schedule_session_highlight(session_dir: str, record_name: str, record_url: str,
+def schedule_session_prepare(session_dir: str, record_name: str, record_url: str,
                                valid_ts_paths: list) -> None:
     """收播後在背景先做精彩片段篩選與合併，讓隊列裡只剩小檔。
 
@@ -1891,6 +1891,29 @@ def schedule_session_highlight(session_dir: str, record_name: str, record_url: s
             if not paths:
                 logger.info(f"收播篩選：檔案已不存在，跳過 ({session_dir})")
                 return
+
+            # 內容閘門：帶貨直播整場不投，檔案直接清掉（只對名單內主播）
+            try:
+                content_cfg = content_filter.load_config(config)
+                if content_cfg.allows(record_name):
+                    selling, reason = content_filter.judge(
+                        session_dir, paths, record_name, content_cfg,
+                        api_key=bili_llm_api_key or None,
+                        api_base=bili_llm_api_base or None,
+                        model=bili_llm_model or "deepseek-chat",
+                    )
+                    if selling:
+                        dropped = content_filter.discard_media(session_dir, paths, content_cfg)
+                        logger.info(
+                            f"内容过滤：跳過帶貨場 {record_name}（{reason}），已刪 {dropped} 個檔案")
+                        _push_bili_notice(
+                            record_name,
+                            f"[跳過帶貨直播] {record_name}\n判定: {reason}\n"
+                            f"已刪除本地影片與音檔，不上傳 B 站")
+                        _drop_timeline_doc(session_dir)
+                        return
+            except Exception as e:
+                logger.warning(f"内容过滤异常，照常处理: {type(e).__name__}: {e}")
 
             picked = None
             if cfg.allows(record_name):
@@ -2014,10 +2037,12 @@ def process_session_multi_p_upload(save_file_path: str, record_name: str, record
     # 這樣隊列裡不會躺著整場 1.5GB，投稿時也不必再花 1~3 分鐘篩選。
     try:
         _hl_cfg = highlights.load_config(config)
+        _ct_cfg = content_filter.load_config(config)
     except Exception:
         _hl_cfg = highlights.HighlightConfig()
-    if _hl_cfg.allows(record_name):
-        schedule_session_highlight(session_dir, record_name, record_url, valid_ts_paths)
+        _ct_cfg = content_filter.ContentFilterConfig()
+    if _hl_cfg.allows(record_name) or _ct_cfg.allows(record_name):
+        schedule_session_prepare(session_dir, record_name, record_url, valid_ts_paths)
         return
 
     job = {
