@@ -737,10 +737,12 @@ def _transcode_segment_to_mp4(seg_path: str) -> Optional[str]:
                 pass
 
     if protected:
-        try:
-            os.remove(src)
-        except OSError as e:
-            logger.warning(f"删除已转码的 TS 失败 {src}: {e}")
+        # 檔案可能已被其他路徑刪掉（例如精選流程的原片清理），不是錯誤
+        if os.path.exists(src):
+            try:
+                os.remove(src)
+            except OSError as e:
+                logger.warning(f"删除已转码的 TS 失败 {src}: {e}")
 
     before = os.path.getsize(dst)
     logger.info(f"分段转码完成: {dst.name} ({before / 1024 / 1024:.0f}MB, CRF{LIVE_TRANSCODE_CRF})")
