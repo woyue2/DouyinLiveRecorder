@@ -812,6 +812,43 @@ def should_live_transcode(record_name: str) -> bool:
     return not any(x and x in name for x in live_transcode_exclude)
 
 
+def sweep_orphan_segments() -> None:
+    """開機補轉：有 TS 卻沒有同名 MP4 的分段。
+
+    兩種情況會留下這種孤兒——程式退出時跳過了待提交的轉碼（重啟打斷錄製），
+    或轉碼本身失敗而保留原 TS。隊列裡的場次在開機時補提交，其餘只記錄。
+    """
+    try:
+        queued = {os.path.realpath(j["session_dir"]): j
+                  for j in bili_pending_queue if j.get("session_dir")}
+    except Exception as e:
+        logger.warning(f"開機掃描：隊列讀取失敗 {type(e).__name__}: {e}")
+        return
+
+    by_dir: dict[str, list] = {}
+    leftover = 0
+    for ts in Path(default_path).rglob("*.ts"):
+        try:
+            if ts.stat().st_size < 1024 * 1024:
+                continue
+        except OSError:
+            continue
+        if ts.with_suffix(".mp4").exists():
+            continue
+        d = os.path.realpath(str(ts.parent))
+        if d in queued:
+            by_dir.setdefault(d, []).append(str(ts))
+        else:
+            leftover += 1
+
+    for d, files in by_dir.items():
+        job = queued[d]
+        logger.info(f"開機補轉：{len(files)} 個孤兒分段 ({job.get('record_name', '')})")
+        submit_live_transcode(files, job.get("record_name", ""), job.get("record_url", ""))
+    if leftover:
+        logger.info(f"開機掃描：另有 {leftover} 個孤兒分段屬於已結束場次，未自動處理")
+
+
 def _inflight_transcodes(session_dir: str) -> list:
     """回傳這個場次還在轉碼中的分段路徑。"""
     prefix = str(Path(session_dir))
@@ -960,6 +997,10 @@ def ensure_bili_queue_worker() -> None:
         return
     bili_queue_worker_started = True
     _load_bili_queue()
+    try:
+        sweep_orphan_segments()
+    except Exception as e:
+        logger.warning(f"開機補轉掃描失敗: {type(e).__name__}: {e}")
     threading.Thread(target=bili_queue_worker, name="bili-queue", daemon=True).start()
     logger.info("B站投稿队列后台线程已启动")
 

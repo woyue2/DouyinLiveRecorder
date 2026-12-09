@@ -55,3 +55,15 @@ def test_transcode_worker_is_given_record_info():
     # 收播時：背景篩選 worker 一處、一般入隊路徑一處
     assert MAIN_SRC.count("submit_live_transcode(valid_ts_paths, record_name, record_url)") == 2
     assert MAIN_SRC.count("submit_live_transcode(completed_segments, record_name, record_url)") == 1
+
+
+def test_orphan_segments_are_swept_on_startup():
+    """重啟打斷或轉碼失敗會留下「有 TS 沒 MP4」的孤兒，開機要自動補轉。"""
+    assert "def sweep_orphan_segments()" in MAIN_SRC
+    # 必须在队列加载之后调用，否则拿不到 session_dir → 全场次都被当成「已结束」
+    worker = MAIN_SRC[MAIN_SRC.index("def ensure_bili_queue_worker"):]
+    assert worker.index("_load_bili_queue()") < worker.index("sweep_orphan_segments()")
+    body = MAIN_SRC[MAIN_SRC.index("def sweep_orphan_segments()"):
+                    MAIN_SRC.index("def _inflight_transcodes")]
+    assert 'with_suffix(".mp4").exists()' in body
+    assert "submit_live_transcode(" in body
