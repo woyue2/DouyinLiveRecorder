@@ -355,6 +355,17 @@ while IFS= read -r -d '' file; do
                     fi
                 done < <(grep "传B站" "$SCRIPT_DIR/config/URL_config.ini" | grep -v '^[[:space:]]*#' | sed -n 's/.*主播:[[:space:]]*\([^,]*\).*/\1/p')
                 if [ "$is_bili_streamer_video" -eq 1 ]; then
+                    # 孤兒分段：程式退出時跳過轉碼、或轉碼失敗保留的 TS，沒有對應 MP4。
+                    # 這類檔案既不轉碼也不備份，只會永遠佔著磁碟（曾累積 1GB）。
+                    # 超過 3 天還沒補上 MP4 就清掉——一個分段而已，不值得無限留著。
+                    case "$file" in
+                        *.ts)
+                            if [ ! -e "${file%.ts}.mp4" ] && [ -n "$(find "$file" -mtime +3 2>/dev/null)" ]; then
+                                log_message "[清理孤兒] 無對應 MP4 且超過 3 天，刪除: ${file#./}"
+                                rm -f -- "$file"
+                            fi
+                            ;;
+                    esac
                     continue
                 fi
             fi
