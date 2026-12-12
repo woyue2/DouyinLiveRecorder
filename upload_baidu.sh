@@ -48,6 +48,26 @@ ini_bool() {
     esac
 }
 
+# mp3 不再上傳百度雲時，本地只保留 N 天（[百度云] mp3保留天数，0 或空=永久保留）。
+# 放在總開關之前：即使整輪停止上傳，清理仍要照跑，否則磁碟只會一直漲。
+cleanup_old_mp3() {
+    local days="$1" n=0 f
+    [ -n "$days" ] && [ "$days" -gt 0 ] 2>/dev/null || return 0
+    while IFS= read -r -d '' f; do
+        [ -e "${f}.transcribing" ] && continue     # 轉寫中，別刪
+        rm -f -- "$f" && n=$((n + 1))
+    done < <(find "$DOWNLOAD_DIR" -path "$DOWNLOAD_DIR/converted" -prune -o \
+                  -type f -name '*.mp3' -mtime +"$days" -print0 2>/dev/null)
+    [ "$n" -gt 0 ] && log_message "[清理mp3] 超過 ${days} 天，刪除 $n 個"
+    return 0
+}
+
+MP3_RETAIN_DAYS="$(awk -F= '
+    /^\[/ { sec = $0 }
+    sec ~ /百度云/ && index($1, "mp3保留天数") { gsub(/[ \t\r]/, "", $2); print $2; exit }
+' "$SCRIPT_DIR/config/config.ini" 2>/dev/null)"
+[ -n "$MP3_RETAIN_DAYS" ] && cleanup_old_mp3 "$MP3_RETAIN_DAYS"
+
 # 上傳總開關：config.ini [百度云] 启用上传=false，或 tools/baidu.pause 存在，整輪跳過。
 # 臨時要停用（不想改 config）就 touch tools/baidu.pause。
 if [ -f "$SCRIPT_DIR/tools/baidu.pause" ]; then
