@@ -33,6 +33,20 @@ log_message() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$*"
 }
 
+# 上傳總開關：config.ini [百度云] 启用上传 = 否，或 tools/baidu.pause 存在，整輪跳過。
+# 臨時要停用（不想改 config）就 touch tools/baidu.pause。
+if [ -f "$SCRIPT_DIR/tools/baidu.pause" ]; then
+    log_message "[跳过] tools/baidu.pause 存在，本轮不上传"
+    exit 0
+fi
+BAIDU_UPLOAD_ENABLED="$(awk -F= '/^\[/{sec=$0} sec ~ /百度云/ && $1 ~ /启用上传/ {gsub(/[ \t\r]/,"",$2); print $2; exit}' "$SCRIPT_DIR/config/config.ini" 2>/dev/null)"
+case "$BAIDU_UPLOAD_ENABLED" in
+    否|no|false|False|0)
+        log_message "[跳过] config.ini [百度云] 启用上传 = $BAIDU_UPLOAD_ENABLED"
+        exit 0
+        ;;
+esac
+
 db_command() {
     python3 "$SCRIPT_DIR/upload_log_db.py" --db "$UPLOAD_DB" "$@" \
         2>>"$DB_ERROR_LOG"
