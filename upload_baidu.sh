@@ -33,19 +33,35 @@ log_message() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$*"
 }
 
-# 上傳總開關：config.ini [百度云] 启用上传 = 否，或 tools/baidu.pause 存在，整輪跳過。
+# config.ini [百度云] 的布林開關：true/是/1 → 開；false/否/0/off → 關。
+# 鍵不存在時視為開（保持原本行為）。
+ini_bool() {
+    local key="$1" v
+    v="$(awk -F= -v k="$key" '
+        /^\[/ { sec = $0 }
+        sec ~ /百度云/ && index($1, k) { gsub(/[ \t\r]/, "", $2); print $2; exit }
+    ' "$SCRIPT_DIR/config/config.ini" 2>/dev/null)"
+    case "$v" in
+        否|no|false|False|FALSE|0|off|Off) return 1 ;;
+        ""|是|yes|true|True|TRUE|1|on|On) return 0 ;;
+        *) return 0 ;;
+    esac
+}
+
+# 上傳總開關：config.ini [百度云] 启用上传=false，或 tools/baidu.pause 存在，整輪跳過。
 # 臨時要停用（不想改 config）就 touch tools/baidu.pause。
 if [ -f "$SCRIPT_DIR/tools/baidu.pause" ]; then
     log_message "[跳过] tools/baidu.pause 存在，本轮不上传"
     exit 0
 fi
-BAIDU_UPLOAD_ENABLED="$(awk -F= '/^\[/{sec=$0} sec ~ /百度云/ && $1 ~ /启用上传/ {gsub(/[ \t\r]/,"",$2); print $2; exit}' "$SCRIPT_DIR/config/config.ini" 2>/dev/null)"
-case "$BAIDU_UPLOAD_ENABLED" in
-    否|no|false|False|0)
-        log_message "[跳过] config.ini [百度云] 启用上传 = $BAIDU_UPLOAD_ENABLED"
-        exit 0
-        ;;
-esac
+if ! ini_bool 启用上传; then
+    log_message "[跳过] config.ini [百度云] 启用上传 = false"
+    exit 0
+fi
+
+# 內容型開關：mp3 體積大、md 已歸檔到飛書時就不必再傳百度雲
+UPLOAD_MP3=1; ini_bool 上传mp3 || UPLOAD_MP3=0
+UPLOAD_MD=1;  ini_bool 上传md  || UPLOAD_MD=0
 
 db_command() {
     python3 "$SCRIPT_DIR/upload_log_db.py" --db "$UPLOAD_DB" "$@" \
@@ -344,6 +360,12 @@ while IFS= read -r -d '' file; do
 
     case "$file" in
         ./converted/*) continue ;;
+    esac
+
+    # 內容型開關：mp3 若停傳就完全跳過（不佔頻寬、不產生失敗通知）
+    case "$file" in
+        *.mp3) [ "$UPLOAD_MP3" -eq 1 ] || continue ;;
+        *.md)  [ "$UPLOAD_MD" -eq 1 ] || continue ;;
     esac
 
     if lsof "$file" >/dev/null 2>&1; then
